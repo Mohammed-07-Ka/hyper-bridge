@@ -9,11 +9,38 @@ import androidx.core.net.toUri
 
 object XiaomiNotificationHelper {
 
+    private const val CACHE_TTL_MS = 60_000L
+
+    @Volatile
+    private var cachedSupportIsland: Boolean? = null
+    @Volatile
+    private var cachedSupportIslandAtMs: Long = 0L
+
+    @Volatile
+    private var cachedFocusPermission: Boolean? = null
+    @Volatile
+    private var cachedFocusPermissionAtMs: Long = 0L
+
+    fun invalidateCache() {
+        cachedSupportIsland = null
+        cachedSupportIslandAtMs = 0L
+        cachedFocusPermission = null
+        cachedFocusPermissionAtMs = 0L
+    }
+
     /**
      * Checks if the device's OS supports the Xiaomi Island feature.
      */
     fun isSupportIsland(): Boolean {
-        return getSystemPropertyBoolean("persist.sys.feature.island", false)
+        val now = System.currentTimeMillis()
+        val cached = cachedSupportIsland
+        if (cached != null && (now - cachedSupportIslandAtMs) < CACHE_TTL_MS) {
+            return cached
+        }
+        val result = getSystemPropertyBoolean("persist.sys.feature.island", false)
+        cachedSupportIsland = result
+        cachedSupportIslandAtMs = now
+        return result
     }
 
     /**
@@ -42,6 +69,11 @@ object XiaomiNotificationHelper {
      * On OS1, OS2, OS3 returns true if permission is granted, false if not.
      */
     fun hasFocusPermission(context: Context): Boolean {
+        val now = System.currentTimeMillis()
+        val cached = cachedFocusPermission
+        if (cached != null && (now - cachedFocusPermissionAtMs) < CACHE_TTL_MS) {
+            return cached
+        }
         var canShowFocus = false
         try {
             val uri = "content://miui.statusbar.notification.public".toUri()
@@ -55,6 +87,8 @@ object XiaomiNotificationHelper {
             // Permission provider not found or failed
             canShowFocus = false
         }
+        cachedFocusPermission = canShowFocus
+        cachedFocusPermissionAtMs = now
         return canShowFocus
     }
 

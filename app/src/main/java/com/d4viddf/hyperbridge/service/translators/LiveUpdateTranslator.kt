@@ -2,7 +2,9 @@ package com.d4viddf.hyperbridge.service.translators
 
 import android.app.Notification
 import android.content.Context
+import android.graphics.drawable.Icon
 import android.service.notification.StatusBarNotification
+import android.util.LruCache
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.graphics.toColorInt
@@ -10,11 +12,33 @@ import com.d4viddf.hyperbridge.R
 import com.d4viddf.hyperbridge.data.theme.ThemeRepository
 import com.d4viddf.hyperbridge.models.NavContent
 import com.d4viddf.hyperbridge.models.NotificationType
+import com.d4viddf.hyperbridge.util.LiveUpdateTextResolver
 
 class LiveUpdateTranslator(
     context: Context,
     repo: ThemeRepository
 ) : BaseTranslator(context, repo) {
+
+    private val iconCompatCache = LruCache<String, IconCompat>(16)
+
+    private fun resolveIconCompat(icon: Icon?, pkg: String?): IconCompat {
+        if (icon == null) {
+            return IconCompat.createWithResource(context, R.drawable.ic_launcher_foreground)
+        }
+        val cacheKey = if (icon.type == Icon.TYPE_RESOURCE && icon.resId != 0) {
+            "ic:${pkg.orEmpty()}:${icon.resPackage}:${icon.resId}"
+        } else {
+            null
+        }
+        if (cacheKey != null) {
+            iconCompatCache.get(cacheKey)?.let { return it }
+        }
+        val created = IconCompat.createFromIcon(context, icon)
+        if (cacheKey != null) {
+            iconCompatCache.put(cacheKey, created)
+        }
+        return created
+    }
 
     fun translateToLiveUpdate(
         sbn: StatusBarNotification?,
@@ -66,19 +90,19 @@ class LiveUpdateTranslator(
             if (navStartBitmap != null) {
                 builder.setSmallIcon(IconCompat.createWithBitmap(navStartBitmap))
             } else {
-                builder.setSmallIcon(original?.smallIcon?.let { IconCompat.createFromIcon(context, it) } ?: IconCompat.createWithResource(context, R.drawable.ic_launcher_foreground))
+                builder.setSmallIcon(resolveIconCompat(original?.smallIcon, sbn?.packageName))
             }
         } else {
             // Standard fallback for non-navigation
             builder.setColor(original?.color ?: 0)
-            builder.setSmallIcon(original?.smallIcon?.let { IconCompat.createFromIcon(context, it) } ?: IconCompat.createWithResource(context, R.drawable.ic_launcher_foreground))
+            builder.setSmallIcon(resolveIconCompat(original?.smallIcon, sbn?.packageName))
         }
 
         // --- ACTIONS ---
         val rawActions = original?.actions ?: emptyArray()
         rawActions.forEachIndexed { index, action ->
             val iconCompat = if (action.getIcon() != null) {
-                IconCompat.createFromIcon(context, action.getIcon()!!)
+                resolveIconCompat(action.getIcon(), sbn?.packageName)
             } else {
                 IconCompat.createWithResource(context, action.icon)
             }
@@ -118,7 +142,7 @@ class LiveUpdateTranslator(
         }
 
         // --- ANDROID 16 LIVE UPDATE INJECTION ---
-        val shortAlertText = generateCriticalShortText(title, text, progress, progressMax, type, navRight, sbn)
+        val shortAlertText = generateCriticalShortText(title, text, progress, progressMax, indeterminate, type, navRight, sbn)
 
         builder.setRequestPromotedOngoing(true)
         builder.setShortCriticalText(shortAlertText)
@@ -131,6 +155,7 @@ class LiveUpdateTranslator(
         text: String,
         progress: Int,
         max: Int,
+        indeterminate: Boolean,
         type: NotificationType,
         navRight: NavContent?,
         sbn: StatusBarNotification?
@@ -173,14 +198,12 @@ class LiveUpdateTranslator(
         }
 
         // Standard Progress Fallback (Only applied if NOT Navigation)
-        val textPercent = extractTextPercentage(title, text)
-        if (max > 0) return "${(progress * 100) / max}%"
-        if (textPercent != null) return "$textPercent%"
-
-        // Timer Fallback
-        val timeRegex = Regex("(\\d+\\s*(min|m))", RegexOption.IGNORE_CASE)
-        timeRegex.find(text)?.let { return it.groupValues[1] }
-
-        return title
+        return LiveUpdateTextResolver.resolveCriticalShortText(
+            title = title,
+            text = text,
+            progress = progress,
+            max = max,
+            indeterminate = indeterminate
+        )
     }
 }

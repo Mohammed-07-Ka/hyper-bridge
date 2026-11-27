@@ -167,12 +167,20 @@ class AppListViewModel(application: Application) : AndroidViewModel(application)
      * Active Theme > Local App Preferences > Global Fallbacks
      */
     fun getEffectiveAppConfigFlow(packageName: String): Flow<EffectiveAppConfig> {
+        val enginePrefsFlow = combine(
+            preferences.getAppEnginePreferenceFlow(packageName),
+            preferences.useNativeLiveUpdates
+        ) { userAppOverride, userGlobalFallback ->
+            userAppOverride to userGlobalFallback
+        }
+
         return combine(
             preferences.getAppConfigFlow(packageName),
             preferences.globalNotificationTypesFlow,
             preferences.getEffectiveNavLayout(packageName), // Gets the fallback-resolved NavContent
-            activeTheme
-        ) { appPrefTypes, globalTypes, effectiveNavContent, theme ->
+            activeTheme,
+            enginePrefsFlow
+        ) { appPrefTypes, globalTypes, effectiveNavContent, theme, enginePrefs ->
 
             val themeOverride = theme?.apps?.get(packageName)
             val isManaged = themeOverride != null
@@ -184,11 +192,13 @@ class AppListViewModel(application: Application) : AndroidViewModel(application)
                 else -> globalTypes
             }
 
-            // 2. Resolve Engine
-            val effectiveEngine = when {
-                themeOverride?.useNativeLiveUpdates != null -> themeOverride.useNativeLiveUpdates
-                else -> true // Global Default
-            }
+            // 2. Resolve Engine (Theme App -> User App -> Theme Global -> User Global)
+            val effectiveEngine = com.d4viddf.hyperbridge.util.EngineResolver.resolveUseNativeEngine(
+                themeAppOverride = themeOverride?.useNativeLiveUpdates,
+                userAppOverride = enginePrefs.first,
+                themeGlobalOverride = theme?.global?.useNativeLiveUpdates,
+                userGlobalFallback = enginePrefs.second
+            )
 
             // 3. Resolve Navigation Visuals (Theme completely overrides local nav preferences)
             val effectiveNavVisuals = themeOverride?.navigation

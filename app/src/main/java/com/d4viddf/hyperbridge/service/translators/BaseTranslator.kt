@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Parcelable
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import android.util.LruCache
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
@@ -49,6 +50,7 @@ abstract class BaseTranslator(
     enum class ActionDisplayMode { TEXT, ICON, BOTH }
 
     private val appColorCache = ConcurrentHashMap<String, String>()
+    private val bitmapCache = LruCache<String, Bitmap>(16)
 
     protected inline fun <reified T : Parcelable> Bundle.getParcelableCompat(key: String): T? {
         return getParcelable(key, T::class.java)
@@ -507,6 +509,14 @@ abstract class BaseTranslator(
     }
 
     protected fun loadIconBitmap(icon: Icon, packageName: String): Bitmap? {
+        val cacheKey = if (icon.type == Icon.TYPE_RESOURCE && icon.resId != 0) {
+            "res:$packageName:${icon.resPackage}:${icon.resId}"
+        } else {
+            null
+        }
+        if (cacheKey != null) {
+            bitmapCache.get(cacheKey)?.let { return it }
+        }
         return try {
             val drawable = if (icon.type == Icon.TYPE_RESOURCE) {
                 try {
@@ -518,33 +528,31 @@ abstract class BaseTranslator(
             } else {
                 icon.loadDrawable(context)
             }
-            drawable?.toBitmap()
+            val bitmap = drawable?.toBitmap()
+            if (bitmap != null && cacheKey != null) {
+                bitmapCache.put(cacheKey, bitmap)
+            }
+            bitmap
         } catch (e: Exception) {
             null
         }
     }
 
     private fun getAppIconBitmap(packageName: String): Bitmap? {
+        val cacheKey = "app:$packageName"
+        bitmapCache.get(cacheKey)?.let { return it }
         return try {
             val drawable = context.packageManager.getApplicationIcon(packageName)
-            drawable.toBitmap()
+            val bitmap = drawable.toBitmap()
+            bitmapCache.put(cacheKey, bitmap)
+            bitmap
         } catch (e: Exception) {
             null
         }
     }
 
     protected fun extractTextPercentage(title: String?, text: String?): Int? {
-        val pattern = Regex("""\b(\d{1,3})\s*%""")
-        val textMatch = text?.let { pattern.find(it) }
-        val titleMatch = title?.let { pattern.find(it) }
-        val match = textMatch ?: titleMatch
-        if (match != null) {
-            val value = match.groupValues[1].toIntOrNull()
-            if (value != null && value in 0..100) {
-                return value
-            }
-        }
-        return null
+        return com.d4viddf.hyperbridge.util.LiveUpdateTextResolver.extractTextPercentage(title, text)
     }
 
     protected fun createFallbackBitmap(): Bitmap = createBitmap(1, 1)

@@ -798,6 +798,11 @@
     <string name="featured_notifications_shizuku_desc">If your system doesn\'t show the setting or it\'s restricted, you can bypass the Xiaomi whitelist entirely by setting up Shizuku. HyperBridge will use Shizuku to post islands directly.</string>
 
     <string name="migration_title">HyperBridge Update</string>
+    <string name="clear_stuck_notifications">Clear stuck notifications</string>
+    <string name="clear_stuck_notifications_desc">Remove leftover bridge notifications without Force Stop.</string>
+    <string name="clear_stuck_notifications_done">Cleared bridge notifications</string>
+    <string name="promoted_notifications_title">Live Updates (Promoted)</string>
+    <string name="promoted_notifications_warning">Disabled in system settings. Tap to enable Live Updates for HyperBridge.</string>
     <string name="migration_message">Migrating database to Device Protected storage…</string>
     <string name="migration_complete">Update Complete</string>
 

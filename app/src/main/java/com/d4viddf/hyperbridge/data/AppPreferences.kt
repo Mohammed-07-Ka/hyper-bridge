@@ -601,4 +601,8 @@ class AppPreferences(context: Context) {
     fun useNativeLiveUpdatesSync(): Boolean {
         return memoryCache[USE_NATIVE_ENGINE]?.toBoolean() ?: false
     }
+
+    fun isShizukuWorkaroundEnabledSync(): Boolean {
+        return memoryCache[IS_SHIZUKU_WORKAROUND_ENABLED]?.toBoolean() ?: false
+    }
 }
