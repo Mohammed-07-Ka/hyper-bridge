@@ -113,13 +113,12 @@ jobs:
               });
             }
 
-      - name: Update Pre-release Debug APK (master only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-        continue-on-error: true
+      - name: Update Pre-release Debug APK (safe-fix)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/safe-fix'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: debug-latest
-          name: "Latest Debug Build"
-          body: "Automated debug APK build from the latest `master` branch commit."
+          tag_name: safe-latest
+          name: "Latest Safe Debug Build"
+          body: "Automated debug APK build from the latest `safe-fix` branch commit."
           prerelease: true
           files: app/build/outputs/apk/debug/app-debug.apk
