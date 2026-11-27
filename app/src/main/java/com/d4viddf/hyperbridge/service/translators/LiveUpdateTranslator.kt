@@ -10,6 +10,7 @@ import com.d4viddf.hyperbridge.R
 import com.d4viddf.hyperbridge.data.theme.ThemeRepository
 import com.d4viddf.hyperbridge.models.NavContent
 import com.d4viddf.hyperbridge.models.NotificationType
+import com.d4viddf.hyperbridge.util.LiveUpdateTextResolver
 
 class LiveUpdateTranslator(
     context: Context,
@@ -118,7 +119,7 @@ class LiveUpdateTranslator(
         }
 
         // --- ANDROID 16 LIVE UPDATE INJECTION ---
-        val shortAlertText = generateCriticalShortText(title, text, progress, progressMax, type, navRight, sbn)
+        val shortAlertText = generateCriticalShortText(title, text, progress, progressMax, indeterminate, type, navRight, sbn)
 
         builder.setRequestPromotedOngoing(true)
         builder.setShortCriticalText(shortAlertText)
@@ -131,6 +132,7 @@ class LiveUpdateTranslator(
         text: String,
         progress: Int,
         max: Int,
+        indeterminate: Boolean,
         type: NotificationType,
         navRight: NavContent?,
         sbn: StatusBarNotification?
@@ -173,14 +175,12 @@ class LiveUpdateTranslator(
         }
 
         // Standard Progress Fallback (Only applied if NOT Navigation)
-        val textPercent = extractTextPercentage(title, text)
-        if (max > 0) return "${(progress * 100) / max}%"
-        if (textPercent != null) return "$textPercent%"
-
-        // Timer Fallback
-        val timeRegex = Regex("(\\d+\\s*(min|m))", RegexOption.IGNORE_CASE)
-        timeRegex.find(text)?.let { return it.groupValues[1] }
-
-        return title
+        return LiveUpdateTextResolver.resolveCriticalShortText(
+            title = title,
+            text = text,
+            progress = progress,
+            max = max,
+            indeterminate = indeterminate
+        )
     }
 }

@@ -1,9 +1,13 @@
 package com.d4viddf.hyperbridge.ui.screens.settings
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -64,6 +68,8 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.d4viddf.hyperbridge.R
+import com.d4viddf.hyperbridge.service.NotificationReaderService
+import com.d4viddf.hyperbridge.service.PermanentIslandManager
 import com.d4viddf.hyperbridge.util.DeviceUtils
 import com.d4viddf.hyperbridge.util.XiaomiNotificationHelper
 import com.d4viddf.hyperbridge.util.isNotificationServiceEnabled
@@ -86,17 +92,20 @@ fun SetupHealthScreen(onBack: () -> Unit) {
     var isOverlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var isBatteryOptimized by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var isFeaturedGranted by remember { mutableStateOf(false) }
+    var isPromotedGranted by remember { mutableStateOf(canPostPromoted(context)) }
 
     // --- LIFECYCLE ---
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                XiaomiNotificationHelper.invalidateCache()
                 isListenerGranted = isNotificationServiceEnabled(context)
                 isPostGranted = isPostNotificationsEnabled(context)
                 isOverlayGranted = Settings.canDrawOverlays(context)
                 isBatteryOptimized = isIgnoringBatteryOptimizations(context)
                 isFeaturedGranted = XiaomiNotificationHelper.hasFocusPermission(context)
+                isPromotedGranted = canPostPromoted(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -239,6 +248,17 @@ fun SetupHealthScreen(onBack: () -> Unit) {
                         }
                     )
                 }
+
+                if (Build.VERSION.SDK_INT >= 36) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(0.2f))
+                    HealthItem(
+                        title = stringResource(R.string.promoted_notifications_title),
+                        subtitle = if (isPromotedGranted) stringResource(R.string.featured_notifications_enabled) else stringResource(R.string.promoted_notifications_warning),
+                        icon = Icons.Default.NotificationsActive,
+                        isGranted = isPromotedGranted,
+                        onClick = { openPromotedNotificationSettings(context) }
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -263,6 +283,20 @@ fun SetupHealthScreen(onBack: () -> Unit) {
                     icon = Icons.Default.BatteryAlert,
                     isGranted = isBatteryOptimized,
                     onClick = { openBatterySettings(context) }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(0.2f))
+
+                // Clear stuck bridge notifications
+                HealthItem(
+                    title = stringResource(R.string.clear_stuck_notifications),
+                    subtitle = stringResource(R.string.clear_stuck_notifications_desc),
+                    icon = Icons.Default.RestartAlt,
+                    isGranted = false,
+                    forceAction = true,
+                    onClick = {
+                        clearStuckBridgeNotifications(context)
+                        Toast.makeText(context, context.getString(R.string.clear_stuck_notifications_done), Toast.LENGTH_SHORT).show()
+                    }
                 )
             }
 
@@ -456,4 +490,56 @@ fun HealthItem(
 fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun canPostPromoted(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < 36) return true
+    return try {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm?.canPostPromotedNotifications() ?: true
+    } catch (_: Exception) {
+        true
+    }
+}
+
+private fun openPromotedNotificationSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= 36) {
+        try {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            context.startActivity(intent)
+            return
+        } catch (_: Exception) { }
+    }
+    try {
+        val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+        context.startActivity(fallback)
+    } catch (_: Exception) { }
+}
+
+private fun clearStuckBridgeNotifications(context: Context) {
+    try {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm?.activeNotifications?.forEach { sbn ->
+            val id = sbn.id
+            if (sbn.packageName == context.packageName &&
+                id != PermanentIslandManager.PERMANENT_BRIDGE_ID &&
+                id < 9000 &&
+                id !in (-20000 - 0x0F)..-20000 &&
+                (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+            ) {
+                nm.cancel(id)
+            }
+        }
+    } catch (_: Exception) { }
+
+    try {
+        val intent = Intent(context, NotificationReaderService::class.java).apply {
+            action = NotificationReaderService.ACTION_CLEAR_STUCK_NOTIFICATIONS
+        }
+        context.startService(intent)
+    } catch (_: Exception) { }
 }

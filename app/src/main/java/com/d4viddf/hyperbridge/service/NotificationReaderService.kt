@@ -16,6 +16,7 @@ import android.util.Log
 import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.d4viddf.hyperbridge.MainActivity
 import com.d4viddf.hyperbridge.R
 import com.d4viddf.hyperbridge.data.AppPreferences
@@ -41,7 +42,11 @@ import com.d4viddf.hyperbridge.service.translators.DownloadTranslator
 import com.d4viddf.hyperbridge.service.translators.StandardTranslator
 import com.d4viddf.hyperbridge.service.translators.TimerTranslator
 import com.d4viddf.hyperbridge.service.translators.WidgetTranslator
+import com.d4viddf.hyperbridge.util.EngineResolver
+import com.d4viddf.hyperbridge.util.LiveUpdateTextResolver
+import com.d4viddf.hyperbridge.util.ProgressThrottle
 import com.d4viddf.hyperbridge.util.ShizukuManager
+import com.d4viddf.hyperbridge.util.XiaomiNotificationHelper
 import io.github.d4viddf.hyperisland_kit.HyperIslandNotification
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +64,7 @@ class NotificationReaderService : NotificationListenerService() {
     companion object {
         const val ACTION_RELOAD_THEME = "com.d4viddf.hyperbridge.ACTION_RELOAD_THEME"
         const val ACTION_PERFORM_MIGRATION = "com.d4viddf.hyperbridge.ACTION_PERFORM_MIGRATION"
+        const val ACTION_CLEAR_STUCK_NOTIFICATIONS = "com.d4viddf.hyperbridge.ACTION_CLEAR_STUCK_NOTIFICATIONS"
     }
 
     private val TAG = "HyperBridgeDebug"
@@ -82,6 +88,10 @@ class NotificationReaderService : NotificationListenerService() {
 
     // --- CACHES ---
     private val recentlyRemovedKeys = ConcurrentHashMap<String, Long>()
+    private val progressThrottle = ProgressThrottle(1000L)
+    private val finishKeywords by lazy {
+        resources.getStringArray(R.array.progress_finish_keywords).toList()
+    }
     private val nativeIslands = ConcurrentHashMap.newKeySet<String>()
     private val activeIslands = ConcurrentHashMap<String, ActiveIsland>()
     private val activeTranslations = ConcurrentHashMap<String, Int>()
@@ -172,7 +182,7 @@ class NotificationReaderService : NotificationListenerService() {
         val filter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
         filter.addAction(Intent.ACTION_SCREEN_ON)
         filter.addAction(Intent.ACTION_SCREEN_OFF)
-        registerReceiver(systemReceiver, filter)
+        ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         
         val clickFilter = IntentFilter("com.d4viddf.hyperbridge.ISLAND_CLICKED")
         androidx.core.content.ContextCompat.registerReceiver(
@@ -272,8 +282,36 @@ class NotificationReaderService : NotificationListenerService() {
                     }
                 }
             }
+        } else if (intent?.action == ACTION_CLEAR_STUCK_NOTIFICATIONS) {
+            clearAllBridgeNotifications()
         }
         return START_STICKY
+    }
+
+    private fun clearAllBridgeNotifications() {
+        val nm = getSystemService(NotificationManager::class.java)
+        val compat = NotificationManagerCompat.from(this)
+        try {
+            nm?.activeNotifications?.forEach { sbn ->
+                val id = sbn.id
+                if (sbn.packageName == packageName &&
+                    id != PermanentIslandManager.PERMANENT_BRIDGE_ID &&
+                    id < WIDGET_ID_BASE &&
+                    id !in (WATCH_RELAY_ID_BASE - 0x0F)..WATCH_RELAY_ID_BASE &&
+                    (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+                ) {
+                    compat.cancel(id)
+                }
+            }
+        } catch (_: Exception) { }
+
+        progressThrottle.clearAll()
+        activeIslands.clear()
+        activeTranslations.clear()
+        reverseTranslations.clear()
+        timeoutJobs.values.forEach { it.cancel() }
+        timeoutJobs.clear()
+        updatePermanentIsland()
     }
 
     @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -355,21 +393,12 @@ class NotificationReaderService : NotificationListenerService() {
 
     private fun getEffectiveEngine(pkg: String): Boolean {
         val activeTheme = themeRepository.activeTheme.value
-
-        // 1. Theme App Override (Creator explicitly configured this app)
-        val themeAppOverride = activeTheme?.apps?.get(pkg)?.useNativeLiveUpdates
-        if (themeAppOverride != null) return themeAppOverride
-
-        // 2. User App Override (User explicitly configured this app via Home Screen)
-        val userAppOverride = preferences.getAppEnginePreferenceSync(pkg)
-        if (userAppOverride != null) return userAppOverride
-
-        // 3. Theme Global Override (Creator explicitly forced an engine for the whole theme)
-        val themeGlobalOverride = activeTheme?.global?.useNativeLiveUpdates
-        if (themeGlobalOverride != null) return themeGlobalOverride
-
-        // 4. User Global Fallback (The main Engine Setting on the Home Screen!)
-        return preferences.useNativeLiveUpdatesSync()
+        return EngineResolver.resolveUseNativeEngine(
+            themeAppOverride = activeTheme?.apps?.get(pkg)?.useNativeLiveUpdates,
+            userAppOverride = preferences.getAppEnginePreferenceSync(pkg),
+            themeGlobalOverride = activeTheme?.global?.useNativeLiveUpdates,
+            userGlobalFallback = preferences.useNativeLiveUpdatesSync()
+        )
     }
 
     private fun getEffectiveNav(pkg: String): Pair<NavContent, NavContent> {
@@ -395,6 +424,7 @@ class NotificationReaderService : NotificationListenerService() {
             }
 
             recentlyRemovedKeys[notifKey] = System.currentTimeMillis()
+            progressThrottle.clear(notifKey)
 
             processingJobs[notifKey]?.cancel()
             processingJobs.remove(notifKey)
@@ -767,6 +797,25 @@ class NotificationReaderService : NotificationListenerService() {
             val useLiveUpdates = getEffectiveEngine(sbn.packageName)
 
             if (useLiveUpdates) {
+                val actualProgress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+                val actualMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+                val isIndeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+
+                if (type == NotificationType.PROGRESS || type == NotificationType.DOWNLOAD) {
+                    val resolvedPercent = LiveUpdateTextResolver.resolveProgressPercent(
+                        progress = actualProgress,
+                        max = actualMax,
+                        indeterminate = isIndeterminate,
+                        title = effectiveTitle,
+                        text = effectiveText
+                    )
+                    val isCompleted = (resolvedPercent != null && resolvedPercent >= 100) ||
+                        finishKeywords.any { effectiveText.contains(it, ignoreCase = true) }
+                    if (!progressThrottle.shouldPost(effectiveKey, System.currentTimeMillis(), resolvedPercent, isIndeterminate, isCompleted)) {
+                        return
+                    }
+                }
+
                 Log.i(TAG, " POSTING Native Live Update -> ID: $bridgeId, Type: $type")
 
                 // [FIX] Fetch the user's custom layout so the Live Update can use it!
@@ -783,11 +832,16 @@ class NotificationReaderService : NotificationListenerService() {
 
                 builder.extras.putString(EXTRA_ORIGINAL_KEY, sbn.key)
 
-                val shouldAlertOnce = isUpdate && (type == NotificationType.PROGRESS || type == NotificationType.DOWNLOAD || type == NotificationType.MEDIA)
+                val hasActiveBridge = isUpdate || activeTranslations.containsKey(effectiveKey)
+                val shouldAlertOnce = hasActiveBridge && (type == NotificationType.PROGRESS || type == NotificationType.DOWNLOAD || type == NotificationType.MEDIA)
                 builder.setOnlyAlertOnce(shouldAlertOnce)
 
-                val hasPermission = com.d4viddf.hyperbridge.util.XiaomiNotificationHelper.hasFocusPermission(this)
-                if (!hasPermission && com.d4viddf.hyperbridge.util.XiaomiNotificationHelper.isSupportIsland()) {
+                if (!hasActiveBridge && (type == NotificationType.PROGRESS || type == NotificationType.DOWNLOAD)) {
+                    builder.setTimeoutAfter(10 * 60 * 1000L)
+                }
+
+                val hasPermission = XiaomiNotificationHelper.hasFocusPermission(this)
+                if (!hasPermission && XiaomiNotificationHelper.isSupportIsland()) {
                     serviceScope.launch {
                         preferences.setFeaturedPermissionWarning(true)
                     }
@@ -807,9 +861,6 @@ class NotificationReaderService : NotificationListenerService() {
 
                 val notification = builder.build()
 
-                val actualProgress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
-                val actualMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
-                val isIndeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
                 val actionState = sbn.notification.actions?.joinToString { it.title?.toString() ?: "" } ?: ""
 
                 val newContentHash = effectiveTitle.hashCode() * 31 +
@@ -1001,7 +1052,7 @@ class NotificationReaderService : NotificationListenerService() {
         val isNav = n.category == Notification.CATEGORY_NAVIGATION || sbn.packageName.let { it.contains("maps") || it.contains("waze") }
         val isTimer = (extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) || n.category == Notification.CATEGORY_ALARM) && n.`when` > 0
         val isMedia = template.contains("MediaStyle") || n.category == Notification.CATEGORY_TRANSPORT
-        val isMessage = n.category == Notification.CATEGORY_MESSAGE || template == "android.app.Notification.MessagingStyle"
+        val isMessage = n.category == Notification.CATEGORY_MESSAGE || template == "android.app.Notification\$MessagingStyle"
         
         val title = resolveTitle(sbn)
         val text = resolveText(extras)
@@ -1250,6 +1301,7 @@ class NotificationReaderService : NotificationListenerService() {
 
     override fun onListenerConnected() { 
         Log.i(TAG, "HyperBridge Service Connected")
+        XiaomiNotificationHelper.invalidateCache()
         syncNotifications(refresh = true)
         syncJob?.cancel()
         syncJob = serviceScope.launch {

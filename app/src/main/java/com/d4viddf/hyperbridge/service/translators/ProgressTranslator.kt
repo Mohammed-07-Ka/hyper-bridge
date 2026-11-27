@@ -55,11 +55,13 @@ class ProgressTranslator(context: Context, repo: ThemeRepository) : BaseTranslat
         val textContent = (extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: "")
 
         val textPercent = extractTextPercentage(title, textContent)
-        val percent = (if (max > 0) {
-            ((current.toFloat() / max.toFloat()) * 100).toInt()
-        } else {
-            textPercent ?: 0
-        }).coerceIn(0, 100)
+        val percent = (com.d4viddf.hyperbridge.util.LiveUpdateTextResolver.resolveProgressPercent(
+            progress = current,
+            max = max,
+            indeterminate = indeterminate,
+            title = title,
+            text = textContent
+        ) ?: 0).coerceIn(0, 100)
         val isIndeterminate = indeterminate && textPercent == null
         val isTextFinished = finishKeywords.any { textContent.contains(it, ignoreCase = true) }
         val isFinished = percent >= 100 || isTextFinished
