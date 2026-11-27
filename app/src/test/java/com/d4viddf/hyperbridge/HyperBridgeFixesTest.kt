@@ -98,7 +98,7 @@ class HyperBridgeFixesTest {
         assertFalse(BridgeNotificationFilter.isBridgeNotification(9999, 0, 9999, 9000, -20000, 0x200))
         assertFalse(BridgeNotificationFilter.isBridgeNotification(9001, 0, 9999, 9000, -20000, 0x200))
         assertFalse(BridgeNotificationFilter.isBridgeNotification(-20005, 0, 9999, 9000, -20000, 0x200))
-        assertFalse(BridgeNotificationFilter.isBridgeNotification(12345, 0x200, 9999, 9000, -20000, 0x200))
-        assertTrue(BridgeNotificationFilter.isBridgeNotification(12345, 0, 9999, 9000, -20000, 0x200))
+        assertFalse(BridgeNotificationFilter.isBridgeNotification(5432, 0x200, 9999, 9000, -20000, 0x200))
+        assertTrue(BridgeNotificationFilter.isBridgeNotification(5432, 0, 9999, 9000, -20000, 0x200))
     }
 }
